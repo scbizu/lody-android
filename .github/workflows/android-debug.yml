@@ -69,6 +69,8 @@ jobs:
           retention-days: 7
 
       - name: Run notification tests and lint
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: ./gradlew --continue --stacktrace :app:testDebugUnitTest --tests 'app.lody.android.notifications.*' :app:lintDebug
 
       - name: Upload verification reports
