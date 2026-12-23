@@ -80,8 +80,10 @@ internal class SystemLiveActivityPresenter(private val context: Context) : LiveA
 
     override fun show(state: ConversationActivityPolicy.LiveActivityState, userId: String) {
         ensureLiveActivityChannel(context)
-        val notification = buildLiveActivityNotification(context, state, userId)
         val manager = context.getSystemService(NotificationManager::class.java)
+        val canPromote = Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications() &&
+            (manager.getNotificationChannel(LIVE_ACTIVITY_CHANNEL_ID)?.importance ?: 0) > NotificationManager.IMPORTANCE_MIN
+        val notification = buildLiveActivityNotification(context, state, userId, canPromote = canPromote)
         manager.notify(LIVE_ACTIVITY_NOTIFICATION_TAG, LIVE_ACTIVITY_NOTIFICATION_ID, notification)
     }
 
@@ -111,28 +113,31 @@ internal fun buildLiveActivityNotification(
     state: ConversationActivityPolicy.LiveActivityState,
     userId: String,
     nowMs: Long = System.currentTimeMillis(),
+    canPromote: Boolean = false,
 ): Notification {
     val isActive = state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.ACTIVE ||
         state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.STALE
     val visibleItems = state.items.take(ConversationActivityPolicy.MAX_VISIBLE_ITEMS)
     val featured = visibleItems.firstOrNull()
 
-    val collapsed = buildCollapsedRemoteViews(context, state, visibleItems, userId, nowMs)
-    val expanded = buildExpandedRemoteViews(context, state, visibleItems, userId, nowMs)
+    val promote = canPromote && state.effectiveLifecycle(nowMs) == ConversationActivityPolicy.ActivityLifecycle.ACTIVE &&
+        state.statusCounts.activeCount > 0
+    val target = if (promote) {
+        visibleItems.firstOrNull { it.status == ConversationActivityPolicy.ActivityStatus.PERMISSION } ?: featured
+    } else featured
 
     val fallbackTitle = if (isActive) {
         formatCountsSummary(context, state)
     } else {
         context.getString(R.string.live_activity_completed_title, state.statusCounts.unread.coerceAtLeast(visibleItems.size))
     }
-    val fallbackText = featured?.title?.ifBlank { state.workspaceName } ?: state.workspaceName
+    val fallbackText = target?.title?.ifBlank { state.workspaceName } ?: state.workspaceName
 
     val builder = Notification.Builder(context, LIVE_ACTIVITY_CHANNEL_ID)
         .setSmallIcon(R.drawable.lody_notification)
         .setContentTitle(fallbackTitle)
         .setContentText(fallbackText)
         .setGroup(LIVE_ACTIVITY_NOTIFICATION_GROUP)
-        .setStyle(Notification.DecoratedCustomViewStyle())
         .setOnlyAlertOnce(true)
         .setShowWhen(true)
         .setWhen(state.updatedAt.takeIf { it > 0L } ?: nowMs)
@@ -140,10 +145,22 @@ internal fun buildLiveActivityNotification(
         .setOngoing(isActive)
         .setAutoCancel(!isActive)
         .setCategory(if (isActive) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
-        .setContentIntent(buildOpenIntent(context, state, featured?.id, userId, REQUEST_CODE_OPEN_BASE))
-        .setCustomContentView(collapsed)
-        .setCustomBigContentView(expanded)
-        .setCustomHeadsUpContentView(collapsed)
+        .setContentIntent(buildOpenIntent(context, state, target?.id, userId, REQUEST_CODE_OPEN_BASE))
+
+    if (promote) {
+        val details = visibleItems.joinToString("\n") { item ->
+            "${formatStatusLabel(context, item.status)} · ${item.title.ifBlank { state.workspaceName }}"
+        }
+        builder.setStyle(Notification.BigTextStyle().bigText(details.ifBlank { fallbackText }))
+        builder.extras.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
+        if (Build.VERSION.SDK_INT >= 36) builder.setShortCriticalText(formatLiveActivityChip(context, state.statusCounts))
+    } else {
+        val collapsed = buildCollapsedRemoteViews(context, state, visibleItems, userId, nowMs)
+        builder.setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(buildExpandedRemoteViews(context, state, visibleItems, userId, nowMs))
+            .setCustomHeadsUpContentView(collapsed)
+    }
 
     if (!isActive) {
         val dismissIntent = Intent(context, LiveActivityDismissReceiver::class.java)
@@ -323,6 +340,12 @@ private fun formatStatusLabel(context: Context, status: ConversationActivityPoli
         ConversationActivityPolicy.ActivityStatus.RUNNING -> context.getString(R.string.live_activity_status_running)
         ConversationActivityPolicy.ActivityStatus.UNREAD -> context.getString(R.string.live_activity_status_unread)
     }
+
+internal fun formatLiveActivityChip(context: Context, counts: ConversationActivityPolicy.StatusCounts): String = when {
+    counts.permission > 0 -> context.getString(R.string.live_activity_chip_permission, counts.permission)
+    counts.question > 0 -> context.getString(R.string.live_activity_chip_question, counts.question)
+    else -> context.getString(R.string.live_activity_chip_running, counts.running)
+}
 
 private fun formatCountsSummary(
     context: Context,
