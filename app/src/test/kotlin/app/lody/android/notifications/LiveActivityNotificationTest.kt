@@ -66,6 +66,53 @@ class LiveActivityNotificationTest {
     )
 
     @Test
+    fun `promotion uses native content and opens approvals in app without lock screen actions`() {
+        val base = sampleActiveState()
+        val state = base.copy(items = base.items.reversed())
+        val notification = buildLiveActivityNotification(context, state, "user-1", nowMs = 110_000L, canPromote = true)
+
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING))
+        assertEquals(Notification.BigTextStyle::class.java.name, notification.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertEquals(LIVE_ACTIVITY_NOTIFICATION_GROUP, notification.group)
+        assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        assertEquals(0, notification.flags and Notification.FLAG_GROUP_SUMMARY)
+        assertNull(notification.contentView)
+        assertNull(notification.bigContentView)
+        assertNull(notification.headsUpContentView)
+        val details = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(details.contains("Deploy build"))
+        assertTrue(details.contains("Run tests"))
+        assertEquals("/team/sessions/s-1", shadowOf(notification.contentIntent).savedIntent.getStringExtra("route"))
+        assertTrue(notification.actions.isNullOrEmpty())
+    }
+
+    @Test
+    fun `status chip prioritizes permissions then questions over running tasks`() {
+        val counts = ConversationActivityPolicy.StatusCounts(permission = 1, question = 2, running = 3)
+        assertEquals("1 perm", formatLiveActivityChip(context, counts))
+        assertEquals("2 ask", formatLiveActivityChip(context, counts.copy(permission = 0)))
+        assertEquals("3 run", formatLiveActivityChip(context, counts.copy(permission = 0, question = 0)))
+    }
+
+    @Test
+    fun `promotion only applies to fresh ongoing work`() {
+        val state = sampleActiveState(permission = false)
+        val running = buildLiveActivityNotification(context, state, "user-1", nowMs = 110_000L, canPromote = true)
+        assertTrue(running.extras.getBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING))
+        assertTrue(running.actions.isNullOrEmpty())
+        for (inactive in listOf(
+            state.copy(staleAtMs = 110_000L),
+            state.copy(lifecycle = ConversationActivityPolicy.ActivityLifecycle.STALE),
+            state.copy(lifecycle = ConversationActivityPolicy.ActivityLifecycle.ENDED),
+            state.copy(statusCounts = ConversationActivityPolicy.StatusCounts(unread = 2)),
+        )) {
+            val card = buildLiveActivityNotification(context, inactive, "user-1", nowMs = 110_000L, canPromote = true)
+            assertFalse(card.extras.getBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING))
+            assertNotNull(card.bigContentView)
+        }
+    }
+
+    @Test
     fun `live activity channel uses DEFAULT importance with silent sound and vibration`() {
         ensureLiveActivityChannel(context)
         val manager = context.getSystemService(NotificationManager::class.java)
