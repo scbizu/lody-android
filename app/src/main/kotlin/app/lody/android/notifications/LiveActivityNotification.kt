@@ -147,6 +147,12 @@ internal fun buildLiveActivityNotification(
         .setCategory(if (isActive) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_STATUS)
         .setContentIntent(buildOpenIntent(context, state, target?.id, userId, REQUEST_CODE_OPEN_BASE))
 
+    // The system can withdraw an unconfirmed running indicator even if our process dies.
+    // This does not mark a task complete or expire pending approval/question actions.
+    if (isActive && state.statusCounts.runningOnly) {
+        builder.setTimeoutAfter(ConversationActivityPolicy.RUNNING_TIMEOUT_MS)
+    }
+
     if (promote) {
         val details = visibleItems.joinToString("\n") { item ->
             "${formatStatusLabel(context, item.status)} · ${item.title.ifBlank { state.workspaceName }}"
