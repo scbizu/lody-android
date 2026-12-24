@@ -255,6 +255,81 @@ class ConversationLiveActivitiesTest {
     }
 
     @Test
+    fun `resume reconciles a completed snapshot without another catalog emission`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(dispatcher)
+        val storage = MemoryStorage()
+        val presenter = FakePresenter()
+        val ws = workspace("ws-1", WorkspaceContentMode.PLAINTEXT)
+        val authFlow = MutableStateFlow(AuthState(account = account("user-1", listOf(ws)), verified = true))
+        val catalogFlow = MutableStateFlow(
+            CatalogState(
+                workspace = ws,
+                phase = ConnectionPhase.LIVE,
+                snapshot = CatalogSnapshot(
+                    revision = 1L,
+                    projects = emptyList(),
+                    sessions = listOf(session("s-1", "Build feature", "running", lastMessageAt = 10_000L)),
+                    machineIds = emptyList(),
+                ),
+                syncedAt = 10_000L,
+            ),
+        )
+        var clock = 10_000L
+
+        val coordinator = ConversationLiveActivities(
+            storage = storage,
+            presenter = presenter,
+            isPreferenceEnabled = { true },
+            isDirectPushActive = { true },
+            workspaceModePin = { id -> if (id == "ws-1") WorkspaceContentMode.PLAINTEXT else WorkspaceContentMode.E2EE },
+            readStoredAccountContext = { null },
+            readStoredCredential = { null },
+            authState = authFlow,
+            catalogState = catalogFlow,
+            scope = testScope,
+            now = { clock },
+        )
+
+        // Initial reconcile starts active live update
+        coordinator.reconcileFromCatalog(flushingForBackground = false)
+        assertEquals(1, presenter.shown.size)
+        assertEquals("Build feature", presenter.shown.last().first.items.single().title)
+
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = error("unused")
+        }
+        clock = 20_000L
+        val running = catalogFlow.value
+        val finished = running.copy(
+            snapshot = running.snapshot!!.copy(revision = 2L, sessions = emptyList()),
+            syncedAt = clock,
+        )
+        catalogFlow.value = finished
+        coordinator.onStart(owner)
+        testScope.runCurrent()
+        assertEquals(0, presenter.cancelCount)
+        clock += 10_000L
+        testScope.advanceTimeBy(10_000L)
+        testScope.runCurrent()
+        assertEquals(1, presenter.cancelCount)
+        assertNull(storage.state)
+
+        // A last confirmed update may arrive after suspension. Ignore an older one.
+        catalogFlow.value = running.copy(syncedAt = clock)
+        coordinator.reconcileFromCatalog(false)
+        coordinator.onStop(owner)
+        testScope.runCurrent()
+        catalogFlow.value = finished.copy(phase = ConnectionPhase.PAUSED)
+        coordinator.reconcileFromCatalog(false)
+        assertNotNull(storage.state)
+        catalogFlow.value = catalogFlow.value.copy(syncedAt = clock + 1)
+        coordinator.reconcileFromCatalog(false)
+        assertNull(storage.state)
+        assertEquals(2, presenter.cancelCount)
+    }
+
+    @Test
     fun `foreground catalog reconciles active to ended summary, respects coalescing, and fences E2EE`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val testScope = TestScope(dispatcher)

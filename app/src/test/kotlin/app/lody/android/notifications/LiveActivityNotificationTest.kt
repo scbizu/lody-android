@@ -66,6 +66,23 @@ class LiveActivityNotificationTest {
     )
 
     @Test
+    fun `running expires without fresh sync while approvals stay actionable`() {
+        val running = sampleActiveState(permission = false).copy(staleAtMs = 7_300_000L)
+        for (native in listOf(true, false)) {
+            val card = buildLiveActivityNotification(context, running, "user-1", 110_000L, native)
+            assertEquals(300_000L, card.timeoutAfter)
+            val approval = buildLiveActivityNotification(context, sampleActiveState(), "user-1", 110_000L, native)
+            assertEquals(0L, approval.timeoutAfter)
+        }
+        fun decision(updated: Long) = ConversationActivityPolicy.decideUpdate(
+            existing = running, next = running.copy(updatedAt = updated), nowMs = 270_000L,
+            lastUpdateAtMs = 100_000L, inBackground = true, flushingForBackground = false,
+        )
+        assertEquals(ConversationActivityPolicy.UpdateDecision.UpdateNow, decision(270_000L))
+        assertEquals(ConversationActivityPolicy.UpdateDecision.Skip, decision(100_000L))
+    }
+
+    @Test
     fun `promotion uses native content and opens approvals in app without lock screen actions`() {
         val base = sampleActiveState()
         val state = base.copy(items = base.items.reversed())

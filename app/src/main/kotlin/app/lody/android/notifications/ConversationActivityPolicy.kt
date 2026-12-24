@@ -11,6 +11,7 @@ import kotlin.math.abs
  */
 object ConversationActivityPolicy {
     const val SCHEMA_VERSION = 5
+    const val RUNNING_TIMEOUT_MS = 5 * 60_000L
     const val DEFAULT_STALE_SECONDS = 7_200L
     const val DEFAULT_STALE_INTERVAL_MS = DEFAULT_STALE_SECONDS * 1_000L
     const val STALE_REFRESH_THRESHOLD_MS = 900_000L
@@ -52,6 +53,7 @@ object ConversationActivityPolicy {
         val running: Int = 0,
         val unread: Int = 0,
     ) {
+        val runningOnly: Boolean get() = running > 0 && permission == 0 && question == 0
         val activeCount: Int get() = permission + question + running
     }
 
@@ -311,6 +313,10 @@ object ConversationActivityPolicy {
         val isStale = lifecycle == ActivityLifecycle.STALE
         val needsStale = needsStaleRefresh(existing.staleAtMs, nowMs)
 
+        // Renew a running notification only on evidence of a newer confirmed snapshot.
+        if (next.statusCounts.runningOnly && next.updatedAt > existing.updatedAt &&
+            (lastUpdateAtMs == null || nowMs - lastUpdateAtMs >= RUNNING_TIMEOUT_MS / 2)
+        ) return UpdateDecision.UpdateNow
         if (urgency == ChangeUrgency.NONE && !isStale && !needsStale) return UpdateDecision.Skip
         if (urgency == ChangeUrgency.URGENT || isStale) return UpdateDecision.UpdateNow
         if (flushingForBackground) return UpdateDecision.UpdateNow

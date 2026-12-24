@@ -50,6 +50,7 @@ internal class ConversationLiveActivities(
     private var hasDeferredUpdate = false
     private var lastUpdateAtMs: Long? = null
     private var inBackground = false
+    private var resumeCheck: Job? = null
     private var resumeCatalogRevision: Long? = null
     private var resumedAtMs: Long? = null
     private var sawLoadingAfterResume = false
@@ -76,6 +77,11 @@ internal class ConversationLiveActivities(
                     resumedAtMs = now()
                     sawLoadingAfterResume = catalog.phase == ConnectionPhase.CONNECTING || catalog.phase == ConnectionPhase.SYNCING
                     waitingForPostResumeCatalogSync = true
+                    resumeCheck?.cancel()
+                    resumeCheck = scope.launch {
+                        delay(POST_RESUME_SYNC_GRACE_MS)
+                        reconcileFromCatalog(flushingForBackground = false)
+                    }
                 } else {
                     clearPostResumeSyncWait()
                 }
@@ -88,7 +94,8 @@ internal class ConversationLiveActivities(
         scope.launch {
             val shouldFlush = mutex.withLock {
                 inBackground = true
-                val hadDeferred = hasDeferredUpdate
+                val hadDeferred = hasDeferredUpdate || waitingForPostResumeCatalogSync
+                clearPostResumeSyncWait()
                 cancelDeferredFlushLocked()
                 hadDeferred
             }
@@ -265,22 +272,34 @@ internal class ConversationLiveActivities(
                     val currentExisting = if (plan.dismissExisting) null else existing
                     if (workspace == null || user == null) return
 
-                    if (plan.keepActive && currentExisting != null && currentExisting.effectiveLifecycle(nowMs) != ConversationActivityPolicy.ActivityLifecycle.STALE) {
+                    // A confirmed catalog pair can arrive after the runtime has suspended.
+                    // Only consume it for an existing activity, never start from a paused cache.
+                    val lateSync = catalog.phase == ConnectionPhase.PAUSED && plan.keepActive &&
+                        currentExisting != null && (catalog.syncedAt ?: 0L) > currentExisting.updatedAt
+                    if (catalog.cached || catalog.snapshot == null ||
+                        (catalog.phase != ConnectionPhase.LIVE && !lateSync)
+                    ) return
+
+                    if (plan.keepActive && currentExisting != null) {
                         val staleCatalog = ConversationActivityPolicy.isCatalogStaleRelativeToExisting(
                             existingUpdatedAtMs = currentExisting.updatedAt,
                             catalogSyncedAtMs = catalog.syncedAt,
-                            connected = catalog.phase == ConnectionPhase.LIVE,
+                            connected = catalog.phase == ConnectionPhase.LIVE || lateSync,
                             nowMs = nowMs,
                             waitingForPostResumeCatalogSync = waitingForPostResumeCatalogSync,
                         )
                         if (staleCatalog) return
                     }
 
+                    // Do not resurrect work from a snapshot older than the terminal push.
+                    if (!plan.keepActive && currentExisting != null &&
+                        (catalog.syncedAt ?: 0L) < currentExisting.updatedAt
+                    ) return
                     val snapshot = catalog.snapshot
                     val nextState = buildSummaryState(
                         userId = user.id,
                         workspace = workspace,
-                        sessions = snapshot?.sessions.orEmpty(),
+                        sessions = snapshot.sessions,
                         existingItems = if (plan.keepActive && currentExisting != null) currentExisting.items else emptyList(),
                         syncedAtMs = catalog.syncedAt,
                         nowMs = nowMs,
@@ -488,6 +507,8 @@ internal class ConversationLiveActivities(
     }
 
     private fun clearPostResumeSyncWait() {
+        resumeCheck?.cancel()
+        resumeCheck = null
         resumeCatalogRevision = null
         resumedAtMs = null
         sawLoadingAfterResume = false
