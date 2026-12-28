@@ -1,6 +1,6 @@
 # Push notifications (Android)
 
-On Android 16+ when the system permits promotion and the channel importance exceeds `IMPORTANCE_MIN`, use native `BigTextStyle` for fresh active work only. Request promotion with a localized count chip, keep the same notification tag, ID and group, and open pending approvals in-app without lock-screen actions. Never attach custom views to this variant. Use the custom card described below on older devices, when promotion is unavailable, and for stale or finished activities.
+On Android 16+ when the system permits promotion and the channel importance exceeds `IMPORTANCE_MIN`, use native `BigTextStyle` for fresh active work only. Request promotion with a numeric total-count chip and a status accent (approval, question, then running), keep the same notification tag, ID and group, and open pending approvals in-app without lock-screen actions. Show a single conversation title with its status or up to three status/title rows plus overflow. Never attach custom views to this variant. Use the custom card described below on older devices, when promotion is unavailable, and for stale or finished activities.
 
 Read before changing push registration, providers or notification handling. These rules bind every caller of the area, not only files in its directory.
 

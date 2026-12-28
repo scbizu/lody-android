@@ -6,6 +6,6 @@
     <color name="live_activity_text_muted">#8FFFFFFF</color>
     <color name="live_activity_status_running">#FF45B3FF</color>
     <color name="live_activity_status_permission">#FFFFA321</color>
-    <color name="live_activity_status_question">#FF80ADFF</color>
+    <color name="live_activity_status_question">#FFA78BFA</color>
     <color name="live_activity_status_unread">#FF3DD680</color>
 </resources>

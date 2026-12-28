@@ -117,14 +117,18 @@ internal fun buildLiveActivityNotification(
 ): Notification {
     val isActive = state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.ACTIVE ||
         state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.STALE
-    val visibleItems = state.items.take(ConversationActivityPolicy.MAX_VISIBLE_ITEMS)
-    val featured = visibleItems.firstOrNull()
-
+    val counts = state.statusCounts
     val promote = canPromote && state.effectiveLifecycle(nowMs) == ConversationActivityPolicy.ActivityLifecycle.ACTIVE &&
-        state.statusCounts.activeCount > 0
-    val target = if (promote) {
-        visibleItems.firstOrNull { it.status == ConversationActivityPolicy.ActivityStatus.PERMISSION } ?: featured
-    } else featured
+        counts.activeCount > 0
+    val visibleItems = state.items.take(ConversationActivityPolicy.MAX_VISIBLE_ITEMS).sortedBy { item ->
+        when (item.status) {
+            ConversationActivityPolicy.ActivityStatus.PERMISSION -> 0
+            ConversationActivityPolicy.ActivityStatus.QUESTION -> 1
+            ConversationActivityPolicy.ActivityStatus.RUNNING -> 2
+            ConversationActivityPolicy.ActivityStatus.UNREAD -> 3
+        }
+    }
+    val target = visibleItems.firstOrNull()
 
     val fallbackTitle = if (isActive) {
         formatCountsSummary(context, state)
@@ -154,12 +158,33 @@ internal fun buildLiveActivityNotification(
     }
 
     if (promote) {
-        val details = visibleItems.joinToString("\n") { item ->
-            "${formatStatusLabel(context, item.status)} · ${item.title.ifBlank { state.workspaceName }}"
+        val accent = when {
+            counts.permission > 0 -> R.color.live_activity_status_permission
+            counts.question > 0 -> R.color.live_activity_status_question
+            else -> R.color.live_activity_status_running
         }
-        builder.setStyle(Notification.BigTextStyle().bigText(details.ifBlank { fallbackText }))
+        builder.setColor(context.getColor(accent))
+        val total = liveActivityCount(state)
+        val style = Notification.BigTextStyle()
+        if (total == 1 && target != null && fallbackText.isNotBlank()) {
+            val status = formatStatusLabel(context, target.status)
+            builder.setContentTitle(fallbackText).setContentText(status)
+            style.bigText(status)
+        } else {
+            val rows = visibleItems.take(3)
+            val details = buildList {
+                for (item in rows) {
+                    add("${formatStatusLabel(context, item.status)} · ${item.title.ifBlank { state.workspaceName }}")
+                }
+                if (rows.isNotEmpty() && total > rows.size) {
+                    add(context.getString(R.string.live_activity_more_count, total - rows.size))
+                }
+            }
+            style.bigText(details.joinToString("\n").ifBlank { fallbackText })
+        }
+        builder.setStyle(style)
         builder.extras.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
-        if (Build.VERSION.SDK_INT >= 36) builder.setShortCriticalText(formatLiveActivityChip(context, state.statusCounts))
+        if (Build.VERSION.SDK_INT >= 36) builder.setShortCriticalText(total.toString())
     } else {
         val collapsed = buildCollapsedRemoteViews(context, state, visibleItems, userId, nowMs)
         builder.setStyle(Notification.DecoratedCustomViewStyle())
@@ -194,6 +219,9 @@ private fun buildCollapsedRemoteViews(
 ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.notification_live_activity_collapsed)
     views.setTextViewText(R.id.live_activity_collapsed_summary, formatCountsSummary(context, state))
+    if (visibleItems.size == 1 && liveActivityCount(state) == 1) {
+        views.setViewVisibility(R.id.live_activity_collapsed_summary, View.GONE)
+    }
 
     val featured = visibleItems.firstOrNull()
     if (featured != null) {
@@ -236,6 +264,9 @@ private fun buildExpandedRemoteViews(
 ): RemoteViews {
     val views = RemoteViews(context.packageName, R.layout.notification_live_activity_expanded)
     views.setTextViewText(R.id.live_activity_expanded_summary, formatCountsSummary(context, state))
+    if (visibleItems.size == 1 && liveActivityCount(state) == 1) {
+        views.setViewVisibility(R.id.live_activity_expanded_summary, View.GONE)
+    }
     views.removeAllViews(R.id.live_activity_rows)
 
     if (visibleItems.isEmpty()) {
@@ -347,11 +378,8 @@ private fun formatStatusLabel(context: Context, status: ConversationActivityPoli
         ConversationActivityPolicy.ActivityStatus.UNREAD -> context.getString(R.string.live_activity_status_unread)
     }
 
-internal fun formatLiveActivityChip(context: Context, counts: ConversationActivityPolicy.StatusCounts): String = when {
-    counts.permission > 0 -> context.getString(R.string.live_activity_chip_permission, counts.permission)
-    counts.question > 0 -> context.getString(R.string.live_activity_chip_question, counts.question)
-    else -> context.getString(R.string.live_activity_chip_running, counts.running)
-}
+internal fun liveActivityCount(state: ConversationActivityPolicy.LiveActivityState): Int =
+    maxOf(state.totalCount, state.items.size, state.statusCounts.activeCount + state.statusCounts.unread)
 
 private fun formatCountsSummary(
     context: Context,

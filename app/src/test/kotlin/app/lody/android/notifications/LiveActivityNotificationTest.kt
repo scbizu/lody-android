@@ -97,18 +97,46 @@ class LiveActivityNotificationTest {
         assertNull(notification.bigContentView)
         assertNull(notification.headsUpContentView)
         val details = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(details.contains("Deploy build"))
+        assertTrue(details.startsWith("Permission · Deploy build"))
+        assertEquals(context.getColor(R.color.live_activity_status_permission), notification.color)
         assertTrue(details.contains("Run tests"))
         assertEquals("/team/sessions/s-1", shadowOf(notification.contentIntent).savedIntent.getStringExtra("route"))
         assertTrue(notification.actions.isNullOrEmpty())
     }
 
     @Test
-    fun `status chip prioritizes permissions then questions over running tasks`() {
-        val counts = ConversationActivityPolicy.StatusCounts(permission = 1, question = 2, running = 3)
-        assertEquals("1 perm", formatLiveActivityChip(context, counts))
-        assertEquals("2 ask", formatLiveActivityChip(context, counts.copy(permission = 0)))
-        assertEquals("3 run", formatLiveActivityChip(context, counts.copy(permission = 0, question = 0)))
+    fun `single task shows its title and status without duplicate totals in either layout`() {
+        val base = sampleActiveState(permission = false)
+        val state = base.copy(totalCount = 1, statusCounts = ConversationActivityPolicy.StatusCounts(running = 1),
+            items = base.items.take(1))
+        val native = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
+        assertEquals("Deploy build", native.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Running", native.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(context.getColor(R.color.live_activity_status_running), native.color)
+        val fallback = buildLiveActivityNotification(context, state, "user-1", 110_000L, false)
+        val view = fallback.contentView!!.apply(context, FrameLayout(context))
+        assertEquals(View.GONE, view.findViewById<View>(R.id.live_activity_collapsed_summary).visibility)
+        assertEquals("Running", view.findViewById<TextView>(R.id.live_activity_collapsed_status).text.toString())
+    }
+
+    @Test
+    fun `question leads running tasks and overflow includes conversations beyond the visible rows`() {
+        val base = sampleActiveState(permission = false)
+        val state = base.copy(
+            totalCount = 6,
+            statusCounts = ConversationActivityPolicy.StatusCounts(question = 1, running = 5),
+            items = base.items + listOf(
+                base.items.first().copy(id = "s-3", title = "Hidden"),
+                base.items.first().copy(id = "s-4", status = ConversationActivityPolicy.ActivityStatus.QUESTION, title = "Review"),
+            ),
+        )
+        val card = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
+        assertEquals(6, liveActivityCount(state))
+        assertEquals(context.getColor(R.color.live_activity_status_question), card.color)
+        assertEquals("Review", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        val lines = card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().lines()
+        assertEquals(listOf("Question · Review", "Running · Deploy build", "Running · Run tests", "+3 more"), lines)
+        assertEquals("/team/sessions/s-4", shadowOf(card.contentIntent).savedIntent.getStringExtra("route"))
     }
 
     @Test
