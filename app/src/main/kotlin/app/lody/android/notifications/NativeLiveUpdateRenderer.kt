@@ -61,7 +61,16 @@ internal object NativeLiveUpdateRenderer : LiveActivityRenderer {
         ActivityStatus.UNREAD -> "🟢"
     }
 
-    private fun ActivityItem.agentName(): String = when (val kind = ConversationActivityPolicy.normalizeAgentLogoKind(agentLogoKind)) {
+    private fun ActivityItem.agentName(): String {
+        val name = sequenceOf(roleName, providerName).filterNotNull()
+            .map { it.replace(lineBreaks, " ").trim() }.firstOrNull { it.isNotEmpty() }
+            ?: return agentBrand()
+        return if (name.codePointCount(0, name.length) > 16) {
+            name.take(name.offsetByCodePoints(0, 15)) + "…"
+        } else name
+    }
+
+    private fun ActivityItem.agentBrand(): String = when (val kind = ConversationActivityPolicy.normalizeAgentLogoKind(agentLogoKind)) {
         "glm" -> "GLM"
         "deepseek" -> "DeepSeek"
         "minimax" -> "MiniMax"

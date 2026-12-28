@@ -442,6 +442,7 @@ open class LodyApplication : Application(), coil3.SingletonImageLoader.Factory {
             authState = account.state,
             catalogState = cloud.state,
             scope = applicationScope,
+            observeRoles = creation::observeRoles,
         )
         notifications.onProviderConfirmed = { direct -> liveActivities.onConfirmedProviderChanged(direct) }
         liveActivities.startObserving()

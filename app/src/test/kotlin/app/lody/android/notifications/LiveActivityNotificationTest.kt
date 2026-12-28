@@ -121,6 +121,21 @@ class LiveActivityNotificationTest {
     }
 
     @Test
+    fun `role precedes configured provider and blank names fall back to the agent brand`() {
+        val base = sampleActiveState(false)
+        val item = base.items.last().copy(roleName = " Reviewer ", providerName = "Work Codex")
+        fun heading(row: ConversationActivityPolicy.ActivityItem): String {
+            val state = base.copy(totalCount = 1, statusCounts = ConversationActivityPolicy.StatusCounts(running = 1),
+                items = listOf(row))
+            return buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
+                .extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        }
+        assertEquals("🔵 Reviewer · Running", heading(item))
+        assertEquals("🔵 Work Codex · Running", heading(item.copy(roleName = " ")))
+        assertEquals("🔵 Codex · Running", heading(item.copy(roleName = null, providerName = "")))
+    }
+
+    @Test
     fun `question leads running tasks and overflow includes conversations beyond the visible rows`() {
         val base = sampleActiveState(permission = false)
         val state = base.copy(
@@ -128,16 +143,16 @@ class LiveActivityNotificationTest {
             statusCounts = ConversationActivityPolicy.StatusCounts(question = 1, running = 5),
             items = base.items + listOf(
                 base.items.first().copy(id = "s-3", title = "Hidden"),
-                base.items.first().copy(id = "s-4", status = ConversationActivityPolicy.ActivityStatus.QUESTION, title = "Review"),
+                base.items.first().copy(id = "s-4", status = ConversationActivityPolicy.ActivityStatus.QUESTION, title = "Review", roleName = "QA"),
             ),
         )
         val card = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
         assertEquals(6, liveActivityCount(state))
         assertEquals(context.getColor(R.color.live_activity_status_question), card.color)
         assertEquals("Lody · 6 sessions", card.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("🟣 Antigravity · Review", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("🟣 QA · Review", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val lines = card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().lines()
-        assertEquals(listOf("🟣 Antigravity · Review", "🔵 Antigravity · Deploy build", "🔵 Codex · Run tests", "+3 more"), lines)
+        assertEquals(listOf("🟣 QA · Review", "🔵 Antigravity · Deploy build", "🔵 Codex · Run tests", "+3 more"), lines)
         assertEquals("/team/sessions/s-4", shadowOf(card.contentIntent).savedIntent.getStringExtra("route"))
     }
 

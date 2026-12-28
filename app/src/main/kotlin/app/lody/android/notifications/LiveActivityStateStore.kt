@@ -84,6 +84,8 @@ internal class SharedPrefsLiveActivityStorage(
                                 .put("title", item.title)
                                 .put("agentLogoKind", item.agentLogoKind)
                                 .put("agentLogoText", item.agentLogoText)
+                                .put("roleName", item.roleName)
+                                .put("providerName", item.providerName)
                                 .put("updatedAt", item.updatedAt)
                         },
                     ),
@@ -112,6 +114,8 @@ internal class SharedPrefsLiveActivityStorage(
                         title = obj.optString("title"),
                         agentLogoKind = obj.optString("agentLogoKind", "agent"),
                         agentLogoText = obj.optString("agentLogoText"),
+                        roleName = obj.opt("roleName") as? String,
+                        providerName = obj.opt("providerName") as? String,
                         updatedAt = obj.optLong("updatedAt", 0L),
                     ),
                 )

@@ -12,7 +12,14 @@ import app.lody.android.catalog.CatalogState
 import app.lody.android.catalog.ConnectionPhase
 import app.lody.android.home.ChatAttention
 import app.lody.android.home.ChatListModel
+import app.lody.android.runtime.AgentRole
 import app.lody.android.runtime.CatalogSession
+import app.lody.android.runtime.CatalogSnapshot
+import app.lody.android.runtime.RuntimeScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -43,6 +50,7 @@ internal class ConversationLiveActivities(
     private val authState: StateFlow<AuthState>,
     private val catalogState: StateFlow<CatalogState>,
     private val scope: CoroutineScope,
+    private val observeRoles: (RuntimeScope) -> Flow<List<AgentRole>?> = { emptyFlow() },
     private val now: () -> Long = System::currentTimeMillis,
 ) : DefaultLifecycleObserver {
     private val mutex = Mutex()
@@ -56,7 +64,31 @@ internal class ConversationLiveActivities(
     private var sawLoadingAfterResume = false
     private var waitingForPostResumeCatalogSync = false
 
+    private val roleScope = MutableStateFlow<RuntimeScope?>(null)
+    private var roleNames = emptyMap<String, String>()
+
+    private fun selectRoleScope(next: RuntimeScope?) {
+        if (roleScope.value != next) {
+            roleNames = emptyMap()
+            roleScope.value = next
+        }
+    }
+
     fun startObserving() {
+        scope.launch {
+            roleScope.collectLatest { selected ->
+                if (selected == null) return@collectLatest
+                observeRoles(selected).filterNotNull().collect { roles ->
+                    val names = roles.associate { it.id to it.name }
+                    val changed = mutex.withLock {
+                        if (roleScope.value != selected || roleNames == names) return@withLock false
+                        roleNames = names
+                        true
+                    }
+                    if (changed) reconcileFromCatalog(flushingForBackground = false)
+                }
+            }
+        }
         scope.launch {
             combine(authState, catalogState) { auth, catalog -> auth to catalog }
                 .distinctUntilChanged()
@@ -109,6 +141,7 @@ internal class ConversationLiveActivities(
         scope.launch {
             if (!enabled) {
                 mutex.withLock {
+                    selectRoleScope(null)
                     cancelDeferredFlushLocked()
                     storage.writeState(null)
                     presenter.cancel()
@@ -131,6 +164,7 @@ internal class ConversationLiveActivities(
             cancelDeferredFlushLocked()
             clearPostResumeSyncWait()
             lastUpdateAtMs = null
+            selectRoleScope(null)
             storage.clear()
             presenter.cancel()
         }
@@ -140,6 +174,7 @@ internal class ConversationLiveActivities(
         mutex.withLock {
             val existing = storage.readState() ?: return
             if (workspaceModePin(existing.workspaceId) == WorkspaceContentMode.E2EE) {
+                selectRoleScope(null)
                 cancelDeferredFlushLocked()
                 storage.writeState(null)
                 presenter.cancel()
@@ -204,8 +239,17 @@ internal class ConversationLiveActivities(
                 return@withLock true
             }
 
-            storage.writeState(nextRaw)
-            presenter.show(nextRaw, message.recipientUserId)
+            // Older push payloads omit names. Reuse only the same activity, session and agent.
+            val previous = existing?.takeIf { it.activityId == nextRaw.activityId }?.items.orEmpty()
+            val next = nextRaw.copy(items = nextRaw.items.map { item ->
+                val prior = previous.firstOrNull { it.id == item.id && it.agentLogoKind == item.agentLogoKind }
+                item.copy(
+                    roleName = item.roleName ?: prior?.roleName?.takeIf { item.providerName == null },
+                    providerName = item.providerName ?: prior?.providerName,
+                )
+            })
+            storage.writeState(next)
+            presenter.show(next, message.recipientUserId)
             lastUpdateAtMs = nowMs
             true
         }
@@ -247,8 +291,13 @@ internal class ConversationLiveActivities(
                 loading = loading || !auth.verified,
             )
 
+            if (roleScope.value?.let { it.accountId != context.userId || it.workspaceId != context.workspaceId } == true ||
+                workspaceMode != WorkspaceContentMode.PLAINTEXT
+            ) selectRoleScope(null)
+
             when (val plan = ConversationActivityPolicy.planExisting(existing, existingWorkspaceMode, context, nowMs)) {
                 is ConversationActivityPolicy.ExistingPlan.Disabled -> {
+                    selectRoleScope(null)
                     cancelDeferredFlushLocked()
                     if (plan.dismissExisting) {
                         storage.writeState(null)
@@ -299,7 +348,7 @@ internal class ConversationLiveActivities(
                     val nextState = buildSummaryState(
                         userId = user.id,
                         workspace = workspace,
-                        sessions = snapshot.sessions,
+                        snapshot = snapshot,
                         existingItems = if (plan.keepActive && currentExisting != null) currentExisting.items else emptyList(),
                         syncedAtMs = catalog.syncedAt,
                         nowMs = nowMs,
@@ -417,7 +466,7 @@ internal class ConversationLiveActivities(
     private fun buildSummaryState(
         userId: String,
         workspace: Workspace,
-        sessions: List<CatalogSession>,
+        snapshot: CatalogSnapshot,
         existingItems: List<ConversationActivityPolicy.ActivityItem>,
         syncedAtMs: Long?,
         nowMs: Long,
@@ -429,7 +478,7 @@ internal class ConversationLiveActivities(
         val candidates = ArrayList<ConversationActivityPolicy.CandidateRow>()
         val byId = HashMap<String, Pair<CatalogSession, ConversationActivityPolicy.ActivityStatus>>()
 
-        for (session in sessions) {
+        for (session in snapshot.sessions) {
             if (session.archived || session.isTabClosed || session.userId != userId) continue
             val status: ConversationActivityPolicy.ActivityStatus
             val priority: Int
@@ -462,6 +511,8 @@ internal class ConversationLiveActivities(
         }
 
         val ordered = ConversationActivityPolicy.stabilizeOrder(candidates, existingItems, ConversationActivityPolicy.MAX_VISIBLE_ITEMS)
+        val needsRoles = ordered.any { !byId[it.id]?.first?.agentRoleId.isNullOrBlank() }
+        selectRoleScope(if (needsRoles) RuntimeScope(userId, workspace.id) else null)
         val items = ordered.mapNotNull { row ->
             val (session, status) = byId[row.id] ?: return@mapNotNull null
             val kind = ConversationActivityPolicy.normalizeAgentLogoKind(session.agentType ?: session.cliType ?: "agent")
@@ -472,6 +523,10 @@ internal class ConversationLiveActivities(
                 agentLogoKind = kind,
                 agentLogoText = kind.take(2).uppercase(),
                 updatedAt = row.activityAt,
+                roleName = session.agentRoleId?.let { roleNames[it] },
+                providerName = session.agentConfigId?.let { configId ->
+                    snapshot.agentUsage[session.machineId]?.configs?.firstOrNull { it.id == configId }?.name
+                },
             )
         }
         val updatedAt = syncedAtMs ?: nowMs

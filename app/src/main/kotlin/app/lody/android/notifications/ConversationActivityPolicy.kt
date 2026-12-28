@@ -64,6 +64,8 @@ object ConversationActivityPolicy {
         val agentLogoKind: String = "agent",
         val agentLogoText: String = "",
         val updatedAt: Long = 0L,
+        val roleName: String? = null,
+        val providerName: String? = null,
     )
 
     data class LiveActivityState(
@@ -279,7 +281,7 @@ object ConversationActivityPolicy {
         for (i in oldUrgent.indices) {
             val old = oldUrgent[i]
             val cur = newUrgent[i]
-            if (old.id != cur.id || old.status != cur.status) {
+            if (old.id != cur.id || old.status != cur.status || old.roleName != cur.roleName || old.providerName != cur.providerName) {
                 return ChangeUrgency.URGENT
             }
         }
@@ -461,6 +463,8 @@ object LiveActivityWireParser {
                         agentLogoKind = logoKind,
                         agentLogoText = logoText,
                         updatedAt = itemUpdatedAt,
+                        roleName = (obj.opt("roleName") as? String) ?: (obj.opt("agentRoleName") as? String),
+                        providerName = (obj.opt("providerName") as? String) ?: (obj.opt("agentConfigName") as? String),
                     ),
                 )
             }

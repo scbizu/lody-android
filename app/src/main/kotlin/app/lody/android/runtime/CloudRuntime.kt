@@ -645,6 +645,7 @@ data class CatalogSession(
     val diffFiles: Int? = null,
     /** Heartbeat timestamp for running/initializing sessions (epoch ms). */
     val lastRunningSeen: Long? = null,
+    val agentRoleId: String? = null,
 ) {
     // Derived once per immutable row, including copies. Not part of the wire format or equality.
     val activityAt: Long? = lastMessageAt ?: runCatching { java.time.Instant.parse(createdAt).toEpochMilli() }.getOrNull()

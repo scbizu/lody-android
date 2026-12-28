@@ -8,6 +8,10 @@ import app.lody.android.auth.Workspace
 import app.lody.android.auth.WorkspaceContentMode
 import app.lody.android.catalog.CatalogState
 import app.lody.android.catalog.ConnectionPhase
+import app.lody.android.runtime.AgentRole
+import app.lody.android.runtime.CatalogJson
+import app.lody.android.runtime.ProviderUsage
+import app.lody.android.runtime.ProviderUsageConfig
 import app.lody.android.runtime.CatalogSession
 import app.lody.android.runtime.CatalogSnapshot
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -159,6 +163,8 @@ class ConversationLiveActivitiesTest {
                     title = "Run migration",
                     agentLogoKind = "claude",
                     agentLogoText = "CC",
+                    roleName = "Reviewer",
+                    providerName = "Work Claude",
                     updatedAt = 123_456L,
                 ),
             ),
@@ -252,6 +258,41 @@ class ConversationLiveActivitiesTest {
         // Logged out (missing credential) rejects cold-start push
         savedCredential = null
         assertFalse(coordinator.onRemotePush(remotePayload(userId = "user-1", workspaceId = "ws-1", updatedAt = 30_000L)))
+    }
+
+    @Test
+    fun `live role updates refresh the configured provider without another session change`() = runTest {
+        val row = session("s-1", "Build", "running").copy(agentConfigId = "config", agentRoleId = "role")
+        val restored = CatalogJson.session(CatalogJson.putSession(row))
+        assertEquals("role", restored.agentRoleId)
+        val provider = ProviderUsageConfig("config", "codex", true, name = "Team Codex")
+        val snapshot = CatalogSnapshot(1L, emptyList(), listOf(restored), listOf("m-1"),
+            agentUsage = mapOf("m-1" to ProviderUsage(listOf(provider), emptyList())))
+        val roles = MutableStateFlow<List<AgentRole>?>(null)
+        val storage = MemoryStorage()
+        val coordinator = ConversationLiveActivities(
+            storage = storage, presenter = FakePresenter(),
+            isPreferenceEnabled = { true }, isDirectPushActive = { true },
+            workspaceModePin = { WorkspaceContentMode.PLAINTEXT },
+            readStoredAccountContext = { null }, readStoredCredential = { null },
+            authState = MutableStateFlow(AuthState(account = account(), verified = true)),
+            catalogState = MutableStateFlow(CatalogState(workspace(), ConnectionPhase.LIVE, snapshot, 10_000L)),
+            scope = backgroundScope, observeRoles = { roles }, now = { 10_000L },
+        )
+        coordinator.startObserving()
+        runCurrent()
+        assertEquals("Team Codex", storage.state!!.items.single().providerName)
+        val role = AgentRole("role", "Reviewer", "", 1, emptyList())
+        roles.value = listOf(role)
+        runCurrent()
+        assertEquals("Reviewer", storage.state!!.items.single().roleName)
+        roles.value = listOf(role.copy(name = "Ops"))
+        runCurrent()
+        assertEquals("Ops", storage.state!!.items.single().roleName)
+        roles.value = emptyList()
+        runCurrent()
+        assertNull(storage.state!!.items.single().roleName)
+        assertEquals("Team Codex", storage.state!!.items.single().providerName)
     }
 
     @Test
