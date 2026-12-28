@@ -1933,6 +1933,7 @@
     <string name="live_activity_chip_question">%1$d 问答</string>
     <string name="live_activity_chip_running">%1$d 运行</string>
     <string name="live_activity_chip_unread">%1$d 完成</string>
+    <string name="live_activity_sessions_title">Lody · %1$d 个会话</string>
     <string name="live_activity_status_permission">等待审批</string>
     <string name="live_activity_status_question">等待回复</string>
     <string name="live_activity_status_running">运行中</string>

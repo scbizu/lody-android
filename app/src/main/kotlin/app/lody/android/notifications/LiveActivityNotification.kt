@@ -8,8 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.view.View
-import android.widget.RemoteViews
 import androidx.annotation.ColorRes
 import app.lody.android.R
 import app.lody.android.home.HomeActivity
@@ -19,7 +17,7 @@ internal const val LIVE_ACTIVITY_NOTIFICATION_TAG = "lody_live_activity"
 internal const val LIVE_ACTIVITY_NOTIFICATION_GROUP = "lody_live_activity_group"
 internal const val LIVE_ACTIVITY_NOTIFICATION_ID = 0x4C4F4459
 
-private const val REQUEST_CODE_OPEN_BASE = 0x4C10
+internal const val REQUEST_CODE_OPEN_BASE = 0x4C10
 private const val REQUEST_CODE_DISMISS = 0x4C04
 
 internal interface LiveActivityPresenter {
@@ -117,9 +115,6 @@ internal fun buildLiveActivityNotification(
 ): Notification {
     val isActive = state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.ACTIVE ||
         state.lifecycle == ConversationActivityPolicy.ActivityLifecycle.STALE
-    val counts = state.statusCounts
-    val promote = canPromote && state.effectiveLifecycle(nowMs) == ConversationActivityPolicy.ActivityLifecycle.ACTIVE &&
-        counts.activeCount > 0
     val visibleItems = state.items.take(ConversationActivityPolicy.MAX_VISIBLE_ITEMS).sortedBy { item ->
         when (item.status) {
             ConversationActivityPolicy.ActivityStatus.PERMISSION -> 0
@@ -157,41 +152,8 @@ internal fun buildLiveActivityNotification(
         builder.setTimeoutAfter(ConversationActivityPolicy.RUNNING_TIMEOUT_MS)
     }
 
-    if (promote) {
-        val accent = when {
-            counts.permission > 0 -> R.color.live_activity_status_permission
-            counts.question > 0 -> R.color.live_activity_status_question
-            else -> R.color.live_activity_status_running
-        }
-        builder.setColor(context.getColor(accent))
-        val total = liveActivityCount(state)
-        val style = Notification.BigTextStyle()
-        if (total == 1 && target != null && fallbackText.isNotBlank()) {
-            val status = formatStatusLabel(context, target.status)
-            builder.setContentTitle(fallbackText).setContentText(status)
-            style.bigText(status)
-        } else {
-            val rows = visibleItems.take(3)
-            val details = buildList {
-                for (item in rows) {
-                    add("${formatStatusLabel(context, item.status)} · ${item.title.ifBlank { state.workspaceName }}")
-                }
-                if (rows.isNotEmpty() && total > rows.size) {
-                    add(context.getString(R.string.live_activity_more_count, total - rows.size))
-                }
-            }
-            style.bigText(details.joinToString("\n").ifBlank { fallbackText })
-        }
-        builder.setStyle(style)
-        builder.extras.putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true)
-        if (Build.VERSION.SDK_INT >= 36) builder.setShortCriticalText(total.toString())
-    } else {
-        val collapsed = buildCollapsedRemoteViews(context, state, visibleItems, userId, nowMs)
-        builder.setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(collapsed)
-            .setCustomBigContentView(buildExpandedRemoteViews(context, state, visibleItems, userId, nowMs))
-            .setCustomHeadsUpContentView(collapsed)
-    }
+    val renderer = resolveLiveActivityRenderer(state, canPromote, nowMs)
+    renderer.render(context, builder, LiveActivityContent(state, visibleItems, userId, nowMs))
 
     if (!isActive) {
         val dismissIntent = Intent(context, LiveActivityDismissReceiver::class.java)
@@ -210,134 +172,15 @@ internal fun buildLiveActivityNotification(
     return builder.build()
 }
 
-private fun buildCollapsedRemoteViews(
-    context: Context,
-    state: ConversationActivityPolicy.LiveActivityState,
-    visibleItems: List<ConversationActivityPolicy.ActivityItem>,
-    userId: String,
-    nowMs: Long,
-): RemoteViews {
-    val views = RemoteViews(context.packageName, R.layout.notification_live_activity_collapsed)
-    views.setTextViewText(R.id.live_activity_collapsed_summary, formatCountsSummary(context, state))
-    if (visibleItems.size == 1 && liveActivityCount(state) == 1) {
-        views.setViewVisibility(R.id.live_activity_collapsed_summary, View.GONE)
-    }
-
-    val featured = visibleItems.firstOrNull()
-    if (featured != null) {
-        views.setViewVisibility(R.id.live_activity_collapsed_dot, View.VISIBLE)
-        views.setViewVisibility(R.id.live_activity_collapsed_status, View.VISIBLE)
-        views.setViewVisibility(R.id.live_activity_collapsed_row, View.VISIBLE)
-        views.setImageViewResource(R.id.live_activity_collapsed_dot, statusDotDrawable(featured.status))
-        views.setTextViewText(R.id.live_activity_collapsed_status, formatStatusLabel(context, featured.status))
-        setRemoteTextColor(context, views, R.id.live_activity_collapsed_status, statusTextColorRes(featured.status))
-        views.setImageViewBitmap(
-            R.id.live_activity_collapsed_agent,
-            renderAgentBadgeBitmap(context, featured.agentLogoKind, featured.agentLogoText),
-        )
-        views.setTextViewText(
-            R.id.live_activity_collapsed_title,
-            featured.title.ifBlank { context.getString(R.string.app_name) },
-        )
-        views.setTextViewText(
-            R.id.live_activity_collapsed_time,
-            formatCompactRelativeTime(featured.updatedAt, nowMs),
-        )
-        views.setOnClickPendingIntent(
-            R.id.live_activity_collapsed_row,
-            buildOpenIntent(context, state, featured.id, userId, REQUEST_CODE_OPEN_BASE),
-        )
-    } else {
-        views.setViewVisibility(R.id.live_activity_collapsed_dot, View.GONE)
-        views.setViewVisibility(R.id.live_activity_collapsed_status, View.GONE)
-        views.setViewVisibility(R.id.live_activity_collapsed_row, View.GONE)
-    }
-    return views
-}
-
-private fun buildExpandedRemoteViews(
-    context: Context,
-    state: ConversationActivityPolicy.LiveActivityState,
-    visibleItems: List<ConversationActivityPolicy.ActivityItem>,
-    userId: String,
-    nowMs: Long,
-): RemoteViews {
-    val views = RemoteViews(context.packageName, R.layout.notification_live_activity_expanded)
-    views.setTextViewText(R.id.live_activity_expanded_summary, formatCountsSummary(context, state))
-    if (visibleItems.size == 1 && liveActivityCount(state) == 1) {
-        views.setViewVisibility(R.id.live_activity_expanded_summary, View.GONE)
-    }
-    views.removeAllViews(R.id.live_activity_rows)
-
-    if (visibleItems.isEmpty()) {
-        views.setViewVisibility(R.id.live_activity_rows, View.GONE)
-    } else {
-        views.setViewVisibility(R.id.live_activity_rows, View.VISIBLE)
-        visibleItems.forEachIndexed { index, item ->
-            val row = RemoteViews(context.packageName, R.layout.notification_live_activity_row)
-            row.setImageViewResource(R.id.live_activity_row_dot, statusDotDrawable(item.status))
-            row.setTextViewText(R.id.live_activity_row_status, formatStatusLabel(context, item.status))
-            setRemoteTextColor(context, row, R.id.live_activity_row_status, statusTextColorRes(item.status))
-            row.setImageViewBitmap(
-                R.id.live_activity_row_agent,
-                renderAgentBadgeBitmap(context, item.agentLogoKind, item.agentLogoText),
-            )
-            row.setTextViewText(
-                R.id.live_activity_row_title,
-                item.title.ifBlank { context.getString(R.string.app_name) },
-            )
-            row.setTextViewText(
-                R.id.live_activity_row_time,
-                formatCompactRelativeTime(item.updatedAt, nowMs),
-            )
-            row.setOnClickPendingIntent(
-                R.id.live_activity_row_root,
-                buildOpenIntent(context, state, item.id, userId, REQUEST_CODE_OPEN_BASE + index + 1),
-            )
-            views.addView(R.id.live_activity_rows, row)
-        }
-    }
-
-    val extraCount = (state.totalCount - visibleItems.size).coerceAtLeast(0)
-    if (extraCount > 0) {
-        views.setViewVisibility(R.id.live_activity_more, View.VISIBLE)
-        views.setTextViewText(R.id.live_activity_more, context.getString(R.string.live_activity_more_count, extraCount))
-    } else {
-        views.setViewVisibility(R.id.live_activity_more, View.GONE)
-    }
-
-    return views
-}
-
-private fun statusDotDrawable(status: ConversationActivityPolicy.ActivityStatus): Int = when (status) {
-    ConversationActivityPolicy.ActivityStatus.PERMISSION -> R.drawable.bg_live_activity_dot_permission
-    ConversationActivityPolicy.ActivityStatus.QUESTION -> R.drawable.bg_live_activity_dot_question
-    ConversationActivityPolicy.ActivityStatus.RUNNING -> R.drawable.bg_live_activity_dot_running
-    ConversationActivityPolicy.ActivityStatus.UNREAD -> R.drawable.bg_live_activity_dot_unread
-}
-
-private fun setRemoteTextColor(
-    context: Context,
-    views: RemoteViews,
-    viewId: Int,
-    @ColorRes colorResId: Int,
-) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        views.setColor(viewId, "setTextColor", colorResId)
-    } else {
-        views.setTextColor(viewId, context.getColor(colorResId))
-    }
-}
-
 @ColorRes
-private fun statusTextColorRes(status: ConversationActivityPolicy.ActivityStatus): Int = when (status) {
+internal fun statusTextColorRes(status: ConversationActivityPolicy.ActivityStatus): Int = when (status) {
     ConversationActivityPolicy.ActivityStatus.PERMISSION -> R.color.live_activity_status_permission
     ConversationActivityPolicy.ActivityStatus.QUESTION -> R.color.live_activity_status_question
     ConversationActivityPolicy.ActivityStatus.RUNNING -> R.color.live_activity_status_running
     ConversationActivityPolicy.ActivityStatus.UNREAD -> R.color.live_activity_status_unread
 }
 
-private fun buildOpenIntent(
+internal fun buildOpenIntent(
     context: Context,
     state: ConversationActivityPolicy.LiveActivityState,
     sessionId: String?,
@@ -370,7 +213,7 @@ private fun buildOpenIntent(
     )
 }
 
-private fun formatStatusLabel(context: Context, status: ConversationActivityPolicy.ActivityStatus): String =
+internal fun formatStatusLabel(context: Context, status: ConversationActivityPolicy.ActivityStatus): String =
     when (status) {
         ConversationActivityPolicy.ActivityStatus.PERMISSION -> context.getString(R.string.live_activity_status_permission)
         ConversationActivityPolicy.ActivityStatus.QUESTION -> context.getString(R.string.live_activity_status_question)
@@ -381,7 +224,7 @@ private fun formatStatusLabel(context: Context, status: ConversationActivityPoli
 internal fun liveActivityCount(state: ConversationActivityPolicy.LiveActivityState): Int =
     maxOf(state.totalCount, state.items.size, state.statusCounts.activeCount + state.statusCounts.unread)
 
-private fun formatCountsSummary(
+internal fun formatCountsSummary(
     context: Context,
     state: ConversationActivityPolicy.LiveActivityState,
 ): String {

@@ -97,7 +97,7 @@ class LiveActivityNotificationTest {
         assertNull(notification.bigContentView)
         assertNull(notification.headsUpContentView)
         val details = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(details.startsWith("Permission · Deploy build"))
+        assertTrue(details.startsWith("🟠 Antigravity · Deploy build"))
         assertEquals(context.getColor(R.color.live_activity_status_permission), notification.color)
         assertTrue(details.contains("Run tests"))
         assertEquals("/team/sessions/s-1", shadowOf(notification.contentIntent).savedIntent.getStringExtra("route"))
@@ -110,8 +110,9 @@ class LiveActivityNotificationTest {
         val state = base.copy(totalCount = 1, statusCounts = ConversationActivityPolicy.StatusCounts(running = 1),
             items = base.items.take(1))
         val native = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
-        assertEquals("Deploy build", native.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("Running", native.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("🔵 Antigravity · Running", native.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Deploy build", native.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertNotNull(native.getLargeIcon())
         assertEquals(context.getColor(R.color.live_activity_status_running), native.color)
         val fallback = buildLiveActivityNotification(context, state, "user-1", 110_000L, false)
         val view = fallback.contentView!!.apply(context, FrameLayout(context))
@@ -133,10 +134,29 @@ class LiveActivityNotificationTest {
         val card = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
         assertEquals(6, liveActivityCount(state))
         assertEquals(context.getColor(R.color.live_activity_status_question), card.color)
-        assertEquals("Review", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Lody · 6 sessions", card.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("🟣 Antigravity · Review", card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val lines = card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().lines()
-        assertEquals(listOf("Question · Review", "Running · Deploy build", "Running · Run tests", "+3 more"), lines)
+        assertEquals(listOf("🟣 Antigravity · Review", "🔵 Antigravity · Deploy build", "🔵 Codex · Run tests", "+3 more"), lines)
         assertEquals("/team/sessions/s-4", shadowOf(card.contentIntent).savedIntent.getStringExtra("route"))
+    }
+
+    @Test
+    fun `long multiline titles do not crowd out the next conversation`() {
+        val base = sampleActiveState()
+        val first = base.items.first().copy(agentLogoKind = "claude-code", title = "Check\n" + "🚀".repeat(50))
+        val state = base.copy(items = listOf(first, base.items.last()))
+        val notification = buildLiveActivityNotification(context, state, "user-1", 110_000L, true)
+        val rows = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().lines()
+        assertEquals(2, rows.size)
+        assertEquals("🟠 Claude · Check " + "🚀".repeat(17) + "…", rows.first())
+        assertEquals("🔵 Codex · Run tests", rows.last())
+    }
+
+    @Test
+    fun `chip carries the priority marker and limits large counts`() {
+        assertEquals("🟠 2", NativeLiveUpdateRenderer.chipText(ConversationActivityPolicy.ActivityStatus.PERMISSION, 2))
+        assertEquals("🟣 99+", NativeLiveUpdateRenderer.chipText(ConversationActivityPolicy.ActivityStatus.QUESTION, 101))
     }
 
     @Test

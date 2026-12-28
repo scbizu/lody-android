@@ -1911,6 +1911,7 @@
     <string name="live_activity_chip_question">%1$d 質問</string>
     <string name="live_activity_chip_running">%1$d 実行</string>
     <string name="live_activity_chip_unread">%1$d 完了</string>
+    <string name="live_activity_sessions_title">Lody · %1$d 件のセッション</string>
     <string name="live_activity_status_permission">権限確認</string>
     <string name="live_activity_status_question">質問</string>
     <string name="live_activity_status_running">実行中</string>

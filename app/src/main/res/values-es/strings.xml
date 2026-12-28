@@ -1986,6 +1986,7 @@
     <string name="live_activity_chip_question">%1$d preg</string>
     <string name="live_activity_chip_running">%1$d act</string>
     <string name="live_activity_chip_unread">%1$d fin</string>
+    <string name="live_activity_sessions_title">Lody · %1$d sesiones</string>
     <string name="live_activity_status_permission">Permiso</string>
     <string name="live_activity_status_question">Pregunta</string>
     <string name="live_activity_status_running">En curso</string>
