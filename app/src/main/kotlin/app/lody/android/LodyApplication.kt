@@ -443,6 +443,7 @@ open class LodyApplication : Application(), coil3.SingletonImageLoader.Factory {
             catalogState = cloud.state,
             scope = applicationScope,
             observeRoles = creation::observeRoles,
+            observeTurn = app.lody.android.notifications.LiveActivityTurnSource(runtimeOwner)::observe,
         )
         notifications.onProviderConfirmed = { direct -> liveActivities.onConfirmedProviderChanged(direct) }
         liveActivities.startObserving()

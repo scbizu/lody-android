@@ -50,6 +50,7 @@ object CatalogJson {
         resume = json.optText("resume"),
         agentConfigId = json.optText("agentConfigId"),
         agentRoleId = json.optText("agentRoleId"),
+        latestUserMsgId = json.optText("latestUserMsgId"),
         modelName = json.optJSONObject("lastModel")?.let { it.optText("name") ?: it.optText("modelId") },
         lastMessageAt = json.optMillis("lastMessageAt"),
         lastReadAt = json.optMillis("lastReadAt"),
@@ -219,6 +220,7 @@ object CatalogJson {
         session.resume?.let { put("resume", it) }
         session.agentConfigId?.let { put("agentConfigId", it) }
         session.agentRoleId?.let { put("agentRoleId", it) }
+        session.latestUserMsgId?.let { put("latestUserMsgId", it) }
         session.modelName?.let { put("lastModel", JSONObject().put("name", it)) }
         session.lastMessageAt?.let { put("lastMessageAt", it) }
         session.lastReadAt?.let { put("lastReadAt", it) }

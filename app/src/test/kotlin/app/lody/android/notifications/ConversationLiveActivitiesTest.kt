@@ -8,6 +8,12 @@ import app.lody.android.auth.Workspace
 import app.lody.android.auth.WorkspaceContentMode
 import app.lody.android.catalog.CatalogState
 import app.lody.android.catalog.ConnectionPhase
+import app.lody.android.runtime.MessageAuthor
+import app.lody.android.runtime.MessageAuthorRole
+import app.lody.android.runtime.RuntimeScope
+import app.lody.android.runtime.RunChoice
+import app.lody.android.runtime.SessionMessage
+import app.lody.android.runtime.SessionSnapshot
 import app.lody.android.runtime.AgentRole
 import app.lody.android.runtime.CatalogJson
 import app.lody.android.runtime.ProviderUsage
@@ -258,6 +264,43 @@ class ConversationLiveActivitiesTest {
         // Logged out (missing credential) rejects cold-start push
         savedCredential = null
         assertFalse(coordinator.onRemotePush(remotePayload(userId = "user-1", workspaceId = "ws-1", updatedAt = 30_000L)))
+    }
+
+    @Test
+    fun `streaming assistant role overrides provider without a catalog role and cannot cross turns`() = runTest {
+        val row = session("s-1", "Build", "running").copy(agentConfigId = "config", latestUserMsgId = "u1")
+        val restored = CatalogJson.session(CatalogJson.putSession(row))
+        assertEquals("u1", restored.latestUserMsgId)
+        val snapshot = CatalogSnapshot(1L, emptyList(), listOf(restored), listOf("m-1"))
+        val author = MessageAuthor("s-1", "a1", agentConfigId = "config", name = "Codex",
+            role = MessageAuthorRole("v", 11, "审阅者(Reviewer)", ""))
+        val assistant = SessionMessage("a1", "assistant", "", true, author = author, userTurnId = "u1")
+        val live = SessionSnapshot("s-1", "live", listOf(assistant))
+        val key = LiveTurn(RuntimeScope("user-1", "ws-1"), "s-1", "u1", "config")
+        assertNull(key.copy(userTurnId = "u2").resolve(live))
+        assertNull(key.copy(configId = "other").resolve(live))
+        assertNull(key.resolve(live.copy(messages = listOf(assistant.copy(role = "user")))))
+        val beforeReply = live.copy(messages = emptyList(), composerTurnKey = "turn:u1",
+            composer = RunChoice(agentRoleId = "v", roleKnown = true))
+        assertEquals(TurnRole("v", null), key.resolve(beforeReply))
+        assertNull(key.resolve(beforeReply.copy(composerTurnKey = "turn:u2")))
+        val storage = MemoryStorage()
+        val updates = MutableStateFlow(requireNotNull(key.resolve(live)))
+        val coordinator = ConversationLiveActivities(
+            storage = storage, presenter = FakePresenter(),
+            isPreferenceEnabled = { true }, isDirectPushActive = { true },
+            workspaceModePin = { WorkspaceContentMode.PLAINTEXT },
+            readStoredAccountContext = { null }, readStoredCredential = { null },
+            authState = MutableStateFlow(AuthState(account = account(), verified = true)),
+            catalogState = MutableStateFlow(CatalogState(workspace(), ConnectionPhase.LIVE, snapshot, 10_000L)),
+            scope = backgroundScope, observeTurn = { assertEquals(key, it); updates }, now = { 10_000L },
+        )
+        coordinator.startObserving()
+        runCurrent()
+        assertEquals("审阅者(Reviewer)", storage.state!!.items.single().roleName)
+        updates.value = TurnRole(null, null)
+        runCurrent()
+        assertNull(storage.state!!.items.single().roleName)
     }
 
     @Test

@@ -50,6 +50,7 @@ internal class ConversationLiveActivities(
     private val authState: StateFlow<AuthState>,
     private val catalogState: StateFlow<CatalogState>,
     private val scope: CoroutineScope,
+    private val observeTurn: (LiveTurn) -> Flow<TurnRole> = { emptyFlow() },
     private val observeRoles: (RuntimeScope) -> Flow<List<AgentRole>?> = { emptyFlow() },
     private val now: () -> Long = System::currentTimeMillis,
 ) : DefaultLifecycleObserver {
@@ -64,8 +65,37 @@ internal class ConversationLiveActivities(
     private var sawLoadingAfterResume = false
     private var waitingForPostResumeCatalogSync = false
 
+    private val turnObservers = mutableMapOf<LiveTurn, Job>()
+    private val turnRoles = mutableMapOf<LiveTurn, TurnRole>()
+
+    // Called under the same mutex as reconciliation. A late event cannot repopulate a removed turn.
+    private fun observeVisibleTurns(turns: Set<LiveTurn>) {
+        for (old in turnObservers.keys - turns) {
+            turnObservers.remove(old)?.cancel()
+            turnRoles.remove(old)
+        }
+        for (turn in turns - turnObservers.keys) {
+            turnObservers[turn] = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                observeTurn(turn).collect { role ->
+                    val changed = mutex.withLock {
+                        if (turn !in turnObservers || role == turnRoles[turn]) return@withLock false
+                        turnRoles[turn] = role
+                        true
+                    }
+                    if (changed) reconcileFromCatalog(flushingForBackground = false)
+                }
+            }
+            turnObservers[turn]?.start()
+        }
+    }
+
     private val roleScope = MutableStateFlow<RuntimeScope?>(null)
     private var roleNames = emptyMap<String, String>()
+
+    private fun clearLiveRoles() {
+        observeVisibleTurns(emptySet())
+        selectRoleScope(null)
+    }
 
     private fun selectRoleScope(next: RuntimeScope?) {
         if (roleScope.value != next) {
@@ -141,7 +171,7 @@ internal class ConversationLiveActivities(
         scope.launch {
             if (!enabled) {
                 mutex.withLock {
-                    selectRoleScope(null)
+                    clearLiveRoles()
                     cancelDeferredFlushLocked()
                     storage.writeState(null)
                     presenter.cancel()
@@ -164,7 +194,7 @@ internal class ConversationLiveActivities(
             cancelDeferredFlushLocked()
             clearPostResumeSyncWait()
             lastUpdateAtMs = null
-            selectRoleScope(null)
+            clearLiveRoles()
             storage.clear()
             presenter.cancel()
         }
@@ -174,7 +204,7 @@ internal class ConversationLiveActivities(
         mutex.withLock {
             val existing = storage.readState() ?: return
             if (workspaceModePin(existing.workspaceId) == WorkspaceContentMode.E2EE) {
-                selectRoleScope(null)
+                clearLiveRoles()
                 cancelDeferredFlushLocked()
                 storage.writeState(null)
                 presenter.cancel()
@@ -243,8 +273,14 @@ internal class ConversationLiveActivities(
             val previous = existing?.takeIf { it.activityId == nextRaw.activityId }?.items.orEmpty()
             val next = nextRaw.copy(items = nextRaw.items.map { item ->
                 val prior = previous.firstOrNull { it.id == item.id && it.agentLogoKind == item.agentLogoKind }
+                val active = turnRoles.entries.firstOrNull { (turn, _) ->
+                    turn.sessionId == item.id && turn.scope.accountId == message.recipientUserId &&
+                        turn.scope.workspaceId == message.workspaceId
+                }?.value
                 item.copy(
-                    roleName = item.roleName ?: prior?.roleName?.takeIf { item.providerName == null },
+                    roleName = item.roleName?.takeIf { it.isNotBlank() } ?: if (active != null) {
+                        active.name ?: active.id?.let { roleNames[it] }
+                    } else prior?.roleName?.takeIf { item.providerName == null || item.providerName == prior.providerName },
                     providerName = item.providerName ?: prior?.providerName,
                 )
             })
@@ -291,13 +327,14 @@ internal class ConversationLiveActivities(
                 loading = loading || !auth.verified,
             )
 
-            if (roleScope.value?.let { it.accountId != context.userId || it.workspaceId != context.workspaceId } == true ||
+            val currentScope = roleScope.value ?: turnObservers.keys.firstOrNull()?.scope
+            if (currentScope?.let { it.accountId != context.userId || it.workspaceId != context.workspaceId } == true ||
                 workspaceMode != WorkspaceContentMode.PLAINTEXT
-            ) selectRoleScope(null)
+            ) clearLiveRoles()
 
             when (val plan = ConversationActivityPolicy.planExisting(existing, existingWorkspaceMode, context, nowMs)) {
                 is ConversationActivityPolicy.ExistingPlan.Disabled -> {
-                    selectRoleScope(null)
+                    clearLiveRoles()
                     cancelDeferredFlushLocked()
                     if (plan.dismissExisting) {
                         storage.writeState(null)
@@ -511,11 +548,21 @@ internal class ConversationLiveActivities(
         }
 
         val ordered = ConversationActivityPolicy.stabilizeOrder(candidates, existingItems, ConversationActivityPolicy.MAX_VISIBLE_ITEMS)
-        val needsRoles = ordered.any { !byId[it.id]?.first?.agentRoleId.isNullOrBlank() }
-        selectRoleScope(if (needsRoles) RuntimeScope(userId, workspace.id) else null)
+        val selected = RuntimeScope(userId, workspace.id)
+        val turns = ordered.filter { it.status.isUrgent }.take(3).associate { row ->
+            val session = byId.getValue(row.id).first
+            row.id to LiveTurn(selected, row.id, session.latestUserMsgId, session.agentConfigId)
+        }
+        val needsRoles = turns.values.any { turnRoles[it]?.id != null && turnRoles[it]?.name.isNullOrBlank() } ||
+            ordered.any { !byId[it.id]?.first?.agentRoleId.isNullOrBlank() }
+        selectRoleScope(if (needsRoles) selected else null)
+        val visibleTurns = turns.values.toSet()
+        observeVisibleTurns(if (inBackground) visibleTurns.intersect(turnObservers.keys) else visibleTurns)
         val items = ordered.mapNotNull { row ->
             val (session, status) = byId[row.id] ?: return@mapNotNull null
             val kind = ConversationActivityPolicy.normalizeAgentLogoKind(session.agentType ?: session.cliType ?: "agent")
+            val turnRole = turns[row.id]?.let { turnRoles[it] }
+            val roleId = if (turnRole != null) turnRole.id else session.agentRoleId
             ConversationActivityPolicy.ActivityItem(
                 id = session.id,
                 status = status,
@@ -523,7 +570,7 @@ internal class ConversationLiveActivities(
                 agentLogoKind = kind,
                 agentLogoText = kind.take(2).uppercase(),
                 updatedAt = row.activityAt,
-                roleName = session.agentRoleId?.let { roleNames[it] },
+                roleName = turnRole?.name?.takeIf { it.isNotBlank() } ?: roleId?.let { roleNames[it] },
                 providerName = session.agentConfigId?.let { configId ->
                     snapshot.agentUsage[session.machineId]?.configs?.firstOrNull { it.id == configId }?.name
                 },
